@@ -1,0 +1,155 @@
+controller_server:
+  ros__parameters:
+    use_sim_time: true
+    controller_frequency: 10.0
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.5
+    min_theta_velocity_threshold: 0.001
+    failure_tolerance: 0.3
+    progress_checker_plugin: "progress_checker"
+    goal_checker_plugins: ["general_goal_checker"]
+    controller_plugins: ["FollowPath"]
+    odom_topic: /bumperbot_controller/odom
+
+    # Progress checker parameters
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.5
+      movement_time_allowance: 10.0
+      
+    # Goal checker parameters
+    general_goal_checker:
+      plugin: "nav2_controller::SimpleGoalChecker"
+      xy_goal_tolerance: 0.25
+      yaw_goal_tolerance: 0.25
+      stateful: True
+    
+    # MPPI parameters (Đã được tối ưu tốc độ để bảo vệ SLAM/GTSAM)
+    FollowPath:
+      plugin: "nav2_mppi_controller::MPPIController"
+      time_steps: 25
+      model_dt: 0.1
+      batch_size: 400
+      #batch_size: 1000
+      
+      # GIỚI HẠN TỐC ĐỘ VÀ GIA TỐC (Điềm đạm như lái tay)
+      vx_max: 0.3        # Tốc độ thẳng tối đa (m/s)
+      vx_min: 0.0
+      vy_max: 0.0        # Bumperbot là DiffDrive, không trượt ngang
+      wz_max: 0.4        # Tốc độ xoay tối đa (rad/s)
+      ax_max: 1.0        # Tăng tốc từ từ
+      ax_min: -1.0       # Phanh từ từ
+      az_max: 1.0        # Xoay từ từ để chống nhòe Lidar
+      
+      # ĐỘ NHIỄU TÌM ĐƯỜNG (Scale theo tốc độ thấp)
+      vx_std: 0.1
+      vy_std: 0.0
+      wz_std: 0.3
+      
+      iteration_count: 3
+      prune_distance: 1.7
+      transform_tolerance: 1.0  # Giữ mức 1.0 để bù trễ TF từ bộ lọc
+      temperature: 0.3
+      gamma: 0.015
+      motion_model: "DiffDrive"
+      visualize: false
+      regenerate_noises: true
+      
+      TrajectoryVisualizer:
+        trajectory_step: 5
+        time_step: 3
+      
+      AckermannConstraints:
+        min_turning_r: 0.0 # Bumperbot có thể xoay tại chỗ
+        
+      critics: [
+        "ConstraintCritic", "CostCritic", "GoalCritic",
+        "GoalAngleCritic", "PathAlignCritic", "PathFollowCritic",
+        "PathAngleCritic", "PreferForwardCritic"]
+        
+      ConstraintCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 4.0
+      GoalCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 5.0
+        threshold_to_consider: 1.4
+      GoalAngleCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 3.0
+        threshold_to_consider: 0.5
+      PreferForwardCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 5.0
+        threshold_to_consider: 0.5
+      CostCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 3.5
+        near_collision_cost: 200.0
+        critical_cost: 300.0
+        consider_footprint: false
+        collision_cost: 1000000.0
+        near_goal_distance: 1.0
+        trajectory_point_step: 2
+      PathAlignCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 14.0
+        max_path_occupancy_ratio: 0.05
+        trajectory_point_step: 4
+        threshold_to_consider: 0.5
+        offset_from_furthest: 4
+        use_path_orientations: false
+      PathFollowCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 20.0
+        offset_from_furthest: 2
+        threshold_to_consider: 1.4
+      PathAngleCritic:
+        enabled: false
+        cost_power: 1
+        cost_weight: 2.0
+        offset_from_furthest: 4
+        threshold_to_consider: 0.5
+        max_angle_to_furthest: 1.0
+        mode: 0
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      update_frequency: 5.0
+      publish_frequency: 5.0
+      global_frame: odom
+      robot_base_frame: base_footprint # Giữ nguyên cấu hình chuẩn của bạn
+      use_sim_time: true
+      rolling_window: true
+      width: 3
+      height: 3
+      resolution: 0.05
+      robot_radius: 0.1
+      plugins: ["obstacle_layer", "inflation_layer"]
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 15.0
+        inflation_radius: 0.22
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: True
+        observation_sources: scan
+        scan:
+          topic: /scan
+          max_obstacle_height: 2.0
+          clearing: True
+          marking: True
+          data_type: "LaserScan"
+          raytrace_max_range: 3.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 2.5
+          obstacle_min_range: 0.0
+      always_send_full_costmap: True

@@ -1,0 +1,14 @@
+/**:
+  ros__parameters:
+    robot_base_frame: base_footprint
+    return_to_init: false
+    costmap_topic: global_costmap/costmap
+    costmap_updates_topic: global_costmap/costmap_updates
+    visualize: true
+    planner_frequency: 0.1          # Tăng lên để robot phản ứng nhanh hơn
+    progress_timeout: 60.0
+    potential_scale: 1.0
+    orientation_scale: 0.0
+    gain_scale: 2.0
+    transform_tolerance: 5.0        # Tăng để tránh lỗi đứt đoạn TF
+    min_frontier_size: 0.4       # Giảm để robot chịu khó chui vào góc hẹp
