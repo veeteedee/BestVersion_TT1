@@ -9,13 +9,14 @@ controller_server:
     progress_checker_plugin: "progress_checker"
     goal_checker_plugins: ["general_goal_checker"]
     controller_plugins: ["FollowPath"]
-    odom_topic: /bumperbot_controller/odom
+    # odom_topic: /bumperbot_controller/odom
+    odom_topic: /odometry/filtered
 
     # Progress checker parameters
     progress_checker:
       plugin: "nav2_controller::SimpleProgressChecker"
-      required_movement_radius: 0.5
-      movement_time_allowance: 10.0
+      required_movement_radius: 0.15
+      movement_time_allowance: 20.0
       
     # Goal checker parameters
     general_goal_checker:
@@ -39,7 +40,7 @@ controller_server:
       wz_max: 0.4        # Tốc độ xoay tối đa (rad/s)
       ax_max: 1.0        # Tăng tốc từ từ
       ax_min: -1.0       # Phanh từ từ
-      az_max: 1.0        # Xoay từ từ để chống nhòe Lidar
+      az_max: 0.5        # Xoay từ từ để chống nhòe Lidar
       
       # ĐỘ NHIỄU TÌM ĐƯỜNG (Scale theo tốc độ thấp)
       vx_std: 0.1
@@ -48,7 +49,7 @@ controller_server:
       
       iteration_count: 3
       prune_distance: 1.7
-      transform_tolerance: 1.0  # Giữ mức 1.0 để bù trễ TF từ bộ lọc
+      transform_tolerance: 0.3  # Giữ mức 1.0 để bù trễ TF từ bộ lọc
       temperature: 0.3
       gamma: 0.015
       motion_model: "DiffDrive"
@@ -89,9 +90,9 @@ controller_server:
       CostCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 3.5
-        near_collision_cost: 200.0
-        critical_cost: 300.0
+        cost_weight: 2.0
+        near_collision_cost: 100.0
+        critical_cost: 200.0
         consider_footprint: false
         collision_cost: 1000000.0
         near_goal_distance: 1.0
@@ -132,15 +133,16 @@ local_costmap:
       width: 3
       height: 3
       resolution: 0.05
-      robot_radius: 0.1
+      robot_radius: 0.18
       plugins: ["obstacle_layer", "inflation_layer"]
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 15.0
-        inflation_radius: 0.22
+        cost_scaling_factor: 6.0
+        inflation_radius: 0.38
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: True
+        footprint_clearing_enabled: true
         observation_sources: scan
         scan:
           topic: /scan

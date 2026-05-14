@@ -1,11 +1,11 @@
 costmap:
   ros__parameters:
-    update_frequency: 1.0
-    publish_frequency: 1.0
+    update_frequency: 5.0
+    publish_frequency: 2.0
     global_frame: map
     robot_base_frame: base_footprint
     use_sim_time: true
-    robot_radius: 0.1
+    robot_radius: 0.18
     resolution: 0.05
     track_unknown_space: true
     plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
@@ -16,6 +16,7 @@ costmap:
     obstacle_layer:
       plugin: "nav2_costmap_2d::ObstacleLayer"
       enabled: True
+      footprint_clearing_enabled: true
       observation_sources: scan
       scan:
         topic: /scan
@@ -29,6 +30,6 @@ costmap:
         obstacle_min_range: 0.0
     inflation_layer:
       plugin: "nav2_costmap_2d::InflationLayer"
-      cost_scaling_factor: 15.0
-      inflation_radius: 0.22
+      cost_scaling_factor: 6.0
+      inflation_radius: 0.38
     always_send_full_costmap: True

@@ -52,7 +52,9 @@ def generate_launch_description():
             get_package_share_directory("bumperobot_localization_cus"),
             "launch",
             "gtsam_localization.launch.py"
+            
         )
+        #condition=UnlessCondition(use_slam)
     )
 
     localization = IncludeLaunchDescription(
@@ -64,6 +66,7 @@ def generate_launch_description():
         ),
         condition=UnlessCondition(use_slam)
     )
+
 
     slam = IncludeLaunchDescription(
         os.path.join(

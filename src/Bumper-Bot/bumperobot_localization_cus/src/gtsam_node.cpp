@@ -3,7 +3,8 @@
  * Tôn trọng Vật lý IMU, sử dụng màng lọc Loop Closure khắt khe.
  * Đánh giá tỷ lệ (Scale) bằng thuật toán Umeyama (evo -as) ở bước hậu xử lý.
  * Đã tích hợp TF Broadcaster chuẩn REP-105 cho Nav2/AMCL.
- * Đã cập nhật: Chống lỗi PointCloud rỗng và Nội suy TF tần số cao.
+ * Đã cập nhật: Chống lỗi PointCloud rỗng, Nội suy TF tần số cao,
+ * ĐỒNG BỘ THỜI GIAN và RÀNG BUỘC KHÔNG GIAN 2D.
  */
 
 #include <rclcpp/rclcpp.hpp>
@@ -11,7 +12,8 @@
 #include <nav_msgs/msg/odometry.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
-#include <tf2_ros/transform_broadcaster.h> 
+#include <tf2_ros/transform_broadcaster.h>
+#include <cmath>
 
 // GTSAM
 #include <gtsam/navigation/ImuFactor.h>
@@ -98,7 +100,9 @@ private:
         projector_.projectLaser(*msg, cloud_msg);
         pcl::PointCloud<pcl::PointXYZ>::Ptr current_cloud(new pcl::PointCloud<pcl::PointXYZ>());
         pcl::fromROSMsg(cloud_msg, *current_cloud);
+        
         latest_cloud_ = current_cloud; 
+        cloud_updated_ = true; // [ĐÃ SỬA] Bật cờ báo hiệu có đám mây điểm mới
     }
 
     void odomCallback(const nav_msgs::msg::Odometry::SharedPtr msg) {
@@ -107,13 +111,17 @@ private:
                              msg->pose.pose.orientation.y, msg->pose.pose.orientation.z),
             Point3(msg->pose.pose.position.x, msg->pose.pose.position.y, msg->pose.pose.position.z));
 
-        if (!system_initialized_) { initializeGraph(current_odom_pose); return; }
+        if (!system_initialized_) {
+            initializeGraph(current_odom_pose);
+            publishOptimizedOdom(msg->header.stamp, prev_state_, msg->twist);
+            return;
+        }
         
         // NỘI SUY TF: Phát TF liên tục ở tần số cao dù không phải Keyframe
         if (!isKeyframe(current_odom_pose)) {
             Pose3 odom_delta = prev_odom_pose_gtsam_.between(current_odom_pose);
             Pose3 high_freq_pose = prev_state_.compose(odom_delta);
-            publishOptimizedOdom(msg->header.stamp, high_freq_pose);
+            publishOptimizedOdom(msg->header.stamp, high_freq_pose, msg->twist);
             return; 
         }
 
@@ -122,8 +130,11 @@ private:
         Pose3 odom_delta = prev_odom_pose_gtsam_.between(current_odom_pose);
         new_factors_.add(BetweenFactor<Pose3>(X(key_-1), X(key_), odom_delta, odom_noise_));
 
-        // BẢO VỆ PCL: Kiểm tra mảng rỗng trước khi chạy ICP
-        if (prev_keyframe_cloud_ && latest_cloud_ && !latest_cloud_->empty() && !prev_keyframe_cloud_->empty()) {
+        // BẢO VỆ PCL & ĐỒNG BỘ THỜI GIAN: Kiểm tra cờ cloud_updated_
+        // [ĐÃ SỬA] Thêm điều kiện cloud_updated_
+        if (cloud_updated_ && prev_keyframe_cloud_ && latest_cloud_ && !latest_cloud_->empty() && !prev_keyframe_cloud_->empty()) {
+            cloud_updated_ = false; // [ĐÃ SỬA] Tắt cờ sau khi sử dụng để tránh dùng lại ở Keyframe sau
+
             pcl::IterativeClosestPoint<pcl::PointXYZ, pcl::PointXYZ> icp;
             icp.setInputSource(latest_cloud_);
             icp.setInputTarget(prev_keyframe_cloud_);
@@ -138,8 +149,12 @@ private:
 
             if (icp.hasConverged() && icp.getFitnessScore() < 0.1) {
                 Eigen::Matrix4f T = icp.getFinalTransformation();
-                Rot3 R(T(0,0),T(0,1),T(0,2),T(1,0),T(1,1),T(1,2),T(2,0),T(2,1),T(2,2));
-                Point3 t(T(0,3),T(1,3),T(2,3));
+                
+                // [ĐÃ SỬA] Ràng buộc không gian 2D: Ép Z, Roll, Pitch về 0
+                double yaw = atan2(T(1,0), T(0,0));
+                Rot3 R = Rot3::Yaw(yaw);
+                Point3 t(T(0,3), T(1,3), 0.0);
+
                 new_factors_.add(BetweenFactor<Pose3>(X(key_-1), X(key_), Pose3(R,t), lidar_noise_));
             }
         }
@@ -176,7 +191,7 @@ private:
         imu_preintegrator_->resetIntegrationAndSetBias(prev_bias_);
         
         // Phát pose đã tối ưu
-        publishOptimizedOdom(msg->header.stamp, prev_state_);
+        publishOptimizedOdom(msg->header.stamp, prev_state_, msg->twist);
     }
 
     void detectAndAddLoops(const Pose3& current_pose) {
@@ -206,8 +221,12 @@ private:
 
             if (icp.hasConverged() && icp.getFitnessScore() < 0.015) {
                 Eigen::Matrix4f T = icp.getFinalTransformation();
-                Rot3 R(T(0,0),T(0,1),T(0,2),T(1,0),T(1,1),T(1,2),T(2,0),T(2,1),T(2,2));
-                Point3 t(T(0,3),T(1,3),T(2,3));
+                
+                // [ĐÃ SỬA] Ràng buộc không gian 2D cho Loop Closure
+                double yaw = atan2(T(1,0), T(0,0));
+                Rot3 R = Rot3::Yaw(yaw);
+                Point3 t(T(0,3), T(1,3), 0.0);
+
                 new_factors_.add(BetweenFactor<Pose3>(X(history_keys_[i]), X(key_), Pose3(R,t), loop_noise_));
                 RCLCPP_INFO(this->get_logger(), "LOOP DETECTED! Key %d <-> %d", history_keys_[i], key_);
                 break; 
@@ -245,8 +264,10 @@ private:
         return false;
     }
 
-    // Đã thay đổi: Thêm tham số truyền vào pose_to_publish
-    void publishOptimizedOdom(rclcpp::Time stamp, const Pose3& pose_to_publish) {
+    void publishOptimizedOdom(
+        rclcpp::Time stamp,
+        const Pose3& pose_to_publish,
+        const geometry_msgs::msg::TwistWithCovariance& source_twist) {
         nav_msgs::msg::Odometry odom_msg;
         odom_msg.header.stamp = stamp; 
         odom_msg.header.frame_id = "odom";
@@ -260,6 +281,20 @@ private:
         odom_msg.pose.pose.orientation.y = q.y();
         odom_msg.pose.pose.orientation.z = q.z(); 
         odom_msg.pose.pose.orientation.w = q.w();
+
+        // Copy twist from wheel odometry so Nav2 MPPI has current velocity feedback.
+        odom_msg.twist = source_twist;
+
+        // Give Nav2 usable covariance. Keep planar variables confident, non-planar variables loose.
+        odom_msg.pose.covariance = {
+            0.001, 0.0,   0.0,  0.0,  0.0,  0.0,
+            0.0,   0.001, 0.0,  0.0,  0.0,  0.0,
+            0.0,   0.0,   1.0,  0.0,  0.0,  0.0,
+            0.0,   0.0,   0.0,  1.0,  0.0,  0.0,
+            0.0,   0.0,   0.0,  0.0,  1.0,  0.0,
+            0.0,   0.0,   0.0,  0.0,  0.0,  0.01
+        };
+
         odom_pub_->publish(odom_msg);
 
         // Phát TF để AMCL có thể tính toán nhánh map -> odom
@@ -290,6 +325,9 @@ private:
     std::vector<Pose3> history_poses_; std::vector<int> history_keys_;
     std::vector<pcl::PointCloud<pcl::PointXYZ>::Ptr> history_clouds_;
     double last_imu_time_ = -1.0; int key_ = 0; bool system_initialized_ = false;
+    
+    bool cloud_updated_ = false; // [ĐÃ SỬA] Khai báo cờ
+
     laser_geometry::LaserProjection projector_;
     pcl::PointCloud<pcl::PointXYZ>::Ptr latest_cloud_, prev_keyframe_cloud_;
     
