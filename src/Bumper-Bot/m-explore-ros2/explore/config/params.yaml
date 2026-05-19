@@ -4,11 +4,13 @@
     return_to_init: false
     costmap_topic: global_costmap/costmap
     costmap_updates_topic: global_costmap/costmap_updates
+    # costmap_topic: /map
+    # costmap_updates_topic: /map_updates
     visualize: true
-    planner_frequency: 0.5         # Tăng lên để robot phản ứng nhanh hơn
-    progress_timeout: 45.0
-    potential_scale: 3.0
+    planner_frequency: 0.25         # Tăng lên để robot phản ứng nhanh hơn
+    progress_timeout: 60.0
+    potential_scale: 4.0
     orientation_scale: 0.0
-    gain_scale: 5.0
-    transform_tolerance: 0.5        # Tăng để tránh lỗi đứt đoạn TF
-    min_frontier_size: 0.6      # Giảm để robot chịu khó chui vào góc hẹp
+    gain_scale: 2.0
+    transform_tolerance: 1.0        # Tăng để tránh lỗi đứt đoạn TF
+    min_frontier_size: 0.2      # Giảm để robot chịu khó chui vào góc hẹp

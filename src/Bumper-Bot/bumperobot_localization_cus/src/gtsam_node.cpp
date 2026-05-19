@@ -168,7 +168,7 @@ private:
         new_factors_.add(boost::make_shared<ImuFactor>(X(key_-1), V(key_-1), X(key_), V(key_), B(key_-1), *imu_preintegrator_));
         new_factors_.add(BetweenFactor<imuBias::ConstantBias>(B(key_-1), B(key_), imuBias::ConstantBias(), bias_noise_));
 
-        detectAndAddLoops(current_odom_pose);
+        // detectAndAddLoops(current_odom_pose);
 
         Values initial_values;
         NavState predicted = imu_preintegrator_->predict(NavState(prev_state_, prev_vel_), prev_bias_);
