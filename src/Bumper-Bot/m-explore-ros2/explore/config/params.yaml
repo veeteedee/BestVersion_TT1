@@ -7,10 +7,22 @@
     # costmap_topic: /map
     # costmap_updates_topic: /map_updates
     visualize: true
-    planner_frequency: 0.25         # Tăng lên để robot phản ứng nhanh hơn
+    planner_frequency: 0.1         # Tăng lên để robot phản ứng nhanh hơn
     progress_timeout: 60.0
     potential_scale: 4.0
     orientation_scale: 0.0
     gain_scale: 2.0
     transform_tolerance: 1.0        # Tăng để tránh lỗi đứt đoạn TF
-    min_frontier_size: 0.2      # Giảm để robot chịu khó chui vào góc hẹp
+    min_frontier_size: 0.2     # Giảm để robot chịu khó chui vào góc hẹp
+    goal_cooldown_after_success: 3.0
+    safe_goal_offset: 0.50
+    safe_goal_clearance: 0.1
+
+ 
+    goal_clearance: 0.30
+    goal_search_radius: 0.80
+    max_goal_candidates_per_frontier: 8
+    path_check_timeout: 2.0
+    blacklist_radius: 0.50
+    max_retries_per_frontier: 3
+    stop_when_no_feasible_frontier: true

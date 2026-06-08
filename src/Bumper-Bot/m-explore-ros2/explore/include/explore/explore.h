@@ -7,56 +7,43 @@
  *  Copyright (c) 2021, Carlos Alvarez, Juan Galvis.
  *  All rights reserved.
  *
- *  Redistribution and use in source and binary forms, with or without
- *  modification, are permitted provided that the following conditions
- *  are met:
- *
- *   * Redistributions of source code must retain the above copyright
- *     notice, this list of conditions and the following disclaimer.
- *   * Redistributions in binary form must reproduce the above
- *     copyright notice, this list of conditions and the following
- *     disclaimer in the documentation and/or other materials provided
- *     with the distribution.
- *   * Neither the name of the Jiri Horner nor the names of its
- *     contributors may be used to endorse or promote products derived
- *     from this software without specific prior written permission.
- *
- *  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- *  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
- *  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
- *  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
- *  COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
- *  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
- *  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
- *  LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
- *  CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
- *  LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
- *  ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- *  POSSIBILITY OF SUCH DAMAGE.
- *
  *********************************************************************/
+
 #ifndef NAV_EXPLORE_H_
 #define NAV_EXPLORE_H_
 
 #include <explore/costmap_client.h>
 #include <explore/frontier_search.h>
+
+#include <explore_lite_msgs/msg/explore_status.hpp>
+
+#include <geometry_msgs/msg/point.hpp>
+#include <geometry_msgs/msg/pose.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
-#include <tf2_ros/transform_listener.hpp>
+#include <geometry_msgs/msg/quaternion.hpp>
+
+#include <nav2_msgs/action/navigate_to_pose.hpp>
+
+#include <rclcpp/rclcpp.hpp>
+#include <rclcpp_action/rclcpp_action.hpp>
+
+#include <std_msgs/msg/bool.hpp>
+#include <std_msgs/msg/color_rgba.hpp>
+
+#include <tf2_ros/buffer.h>
+#include <tf2_ros/transform_listener.h>
+
+#include <visualization_msgs/msg/marker_array.hpp>
 
 #include <chrono>
 #include <cmath>
-#include <explore_lite_msgs/msg/explore_status.hpp>
-#include <geometry_msgs/msg/point.hpp>
-#include <rclcpp/rclcpp.hpp>
-#include <std_msgs/msg/bool.hpp>
-#include <std_msgs/msg/color_rgba.hpp>
+#include <cstddef>
+#include <limits>
 #include <string>
-#include <visualization_msgs/msg/marker_array.hpp>
-
-#include "nav2_msgs/action/navigate_to_pose.hpp"
-#include "rclcpp_action/rclcpp_action.hpp"
+#include <vector>
 
 using namespace std::placeholders;
+
 #ifdef ELOQUENT
 #define ACTION_NAME "NavigateToPose"
 #elif DASHING
@@ -64,13 +51,10 @@ using namespace std::placeholders;
 #else
 #define ACTION_NAME "navigate_to_pose"
 #endif
+
 namespace explore
 {
-/**
- * @class Explore
- * @brief A class adhering to the robot_actions::Action interface that moves the
- * robot base to explore its environment.
- */
+
 class Explore : public rclcpp::Node
 {
 public:
@@ -82,69 +66,117 @@ public:
   void resume();
 
   using NavigationGoalHandle =
-      rclcpp_action::ClientGoalHandle<nav2_msgs::action::NavigateToPose>;
+    rclcpp_action::ClientGoalHandle<nav2_msgs::action::NavigateToPose>;
 
 private:
-  /**
-   * @brief  Make a global plan
-   */
   void makePlan();
 
-  // /**
-  //  * @brief  Publish a frontiers as markers
-  //  */
   void visualizeFrontiers(
-      const std::vector<frontier_exploration::Frontier>& frontiers);
+    const std::vector<frontier_exploration::Frontier>& frontiers);
 
   bool goalOnBlacklist(const geometry_msgs::msg::Point& goal);
 
-  NavigationGoalHandle::SharedPtr navigation_goal_handle_;
-  // void
-  // goal_response_callback(std::shared_future<NavigationGoalHandle::SharedPtr>
-  // future);
-  void reachedGoal(const NavigationGoalHandle::WrappedResult& result,
-                   const geometry_msgs::msg::Point& frontier_goal);
+  void reachedGoal(
+    const NavigationGoalHandle::WrappedResult& result,
+    const geometry_msgs::msg::Point& frontier_goal);
 
-  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr
-      marker_array_publisher_;
+  void returnToInitialPose();
 
-  /**
-    * @brief Publisher for exploration status updates (see ExploreStatus.msg for status values)
-    */
-  rclcpp::Publisher<explore_lite_msgs::msg::ExploreStatus>::SharedPtr status_pub_;
+  void resumeCallback(const std_msgs::msg::Bool::SharedPtr msg);
 
+  // New: create a shifted goal inside free space instead of using frontier->middle directly
+  geometry_msgs::msg::Point makeSafeFrontierGoal(
+    const frontier_exploration::Frontier& frontier,
+    const geometry_msgs::msg::Pose& robot_pose);
+
+  // New: check whether candidate goal has enough clearance in costmap
+  bool isGoalSafe(
+    const geometry_msgs::msg::Point& goal,
+    double clearance_radius);
+
+private:
   rclcpp::Logger logger_;
+
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
 
   Costmap2DClient costmap_client_;
-  rclcpp_action::Client<nav2_msgs::action::NavigateToPose>::SharedPtr
-      move_base_client_;
   frontier_exploration::FrontierSearch search_;
+
+  rclcpp_action::Client<nav2_msgs::action::NavigateToPose>::SharedPtr
+    move_base_client_;
+
+  NavigationGoalHandle::SharedPtr navigation_goal_handle_;
+
   rclcpp::TimerBase::SharedPtr exploring_timer_;
-  // rclcpp::TimerBase::SharedPtr oneshot_;
 
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr resume_subscription_;
-  void resumeCallback(const std_msgs::msg::Bool::SharedPtr msg);
+
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr
+    marker_array_publisher_;
+
+  rclcpp::Publisher<explore_lite_msgs::msg::ExploreStatus>::SharedPtr
+    status_pub_;
 
   std::vector<geometry_msgs::msg::Point> frontier_blacklist_;
+
   geometry_msgs::msg::Point prev_goal_;
   double prev_distance_;
+
   rclcpp::Time last_progress_;
+
   size_t last_markers_count_;
 
   geometry_msgs::msg::Pose initial_pose_;
-  void returnToInitialPose(void);
 
-  // parameters
+  // ============================================================
+  // Parameters from params.yaml
+  // ============================================================
+
   double planner_frequency_;
-  double potential_scale_, orientation_scale_, gain_scale_;
+  double potential_scale_;
+  double orientation_scale_;
+  double gain_scale_;
   double progress_timeout_;
+
   bool visualize_;
   bool return_to_init_;
   std::string robot_base_frame_;
+
   bool resuming_ = false;
+
+  // ============================================================
+  // Goal lock / anti-preemption
+  // ============================================================
+
+  bool navigation_active_{false};
+  bool lock_goal_until_result_{true};
+
+  geometry_msgs::msg::Point active_goal_;
+
+  rclcpp::Time active_goal_sent_time_;
+  rclcpp::Time active_last_progress_time_;
+
+  double active_prev_distance_{std::numeric_limits<double>::infinity()};
+
+  double active_goal_timeout_{120.0};
+  double min_progress_distance_{0.05};
+  double goal_cooldown_after_success_{1.0};
+
+  bool cooldown_active_{false};
+  rclcpp::Time cooldown_until_;
+
+  // ============================================================
+  // Safe frontier goal parameters
+  // ============================================================
+
+  // Move goal from frontier boundary back toward robot by this distance
+  double safe_goal_offset_{0.40};
+
+  // Required clearance around selected goal
+  double safe_goal_clearance_{0.30};
 };
+
 }  // namespace explore
 
-#endif
+#endif  // NAV_EXPLORE_H_
