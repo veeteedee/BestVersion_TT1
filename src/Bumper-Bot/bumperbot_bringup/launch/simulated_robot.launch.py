@@ -10,10 +10,34 @@ from ament_index_python.packages import get_package_share_directory
 def generate_launch_description():
     use_slam = LaunchConfiguration("use_slam")
 
+    use_gtsam = LaunchConfiguration("use_gtsam")
+    gtsam_config = LaunchConfiguration("gtsam_config")
+    world_name = LaunchConfiguration("world_name")
+
     use_slam_arg = DeclareLaunchArgument(
         "use_slam",
         default_value="false"
     )
+
+    use_gtsam_arg = DeclareLaunchArgument(
+    "use_gtsam",
+    default_value="true"
+    )
+
+    gtsam_config_arg = DeclareLaunchArgument(
+        "gtsam_config",
+        default_value=os.path.join(
+            get_package_share_directory("bumperobot_localization_cus"),
+            "config",
+            "gtsam_online_mapping.yaml"
+        )
+    )
+
+    world_name_arg = DeclareLaunchArgument(
+        "world_name",
+        default_value="empty"
+    )
+
 
     gazebo = IncludeLaunchDescription(
         os.path.join(
@@ -21,6 +45,9 @@ def generate_launch_description():
             "launch",
             "gazebo.launch.py"
         ),
+        launch_arguments={
+            "world_name": world_name
+        }.items()
     )
     
     controller = IncludeLaunchDescription(
@@ -52,9 +79,12 @@ def generate_launch_description():
             get_package_share_directory("bumperobot_localization_cus"),
             "launch",
             "gtsam_localization.launch.py"
-            
-        )
-        #condition=UnlessCondition(use_slam)
+        ),
+        launch_arguments={
+            "use_sim_time": "true",
+            "gtsam_config": gtsam_config
+        }.items(),
+        condition=IfCondition(use_gtsam)
     )
 
     localization = IncludeLaunchDescription(
@@ -100,6 +130,9 @@ def generate_launch_description():
     
     return LaunchDescription([
         use_slam_arg,
+        use_gtsam_arg,
+        gtsam_config_arg,
+        world_name_arg,
         gazebo,
         controller,
         joystick,

@@ -39,6 +39,61 @@ using symbol_shorthand::B;
 class GtsamLidarFusionNode : public rclcpp::Node {
 public:
     GtsamLidarFusionNode() : Node("gtsam_lidar_fusion_node") {
+
+        // =========================================================
+        // 0. Runtime parameters: control GTSAM role
+        // =========================================================
+        this->declare_parameter<bool>("use_lidar_factor", true);
+        this->declare_parameter<bool>("enable_loop_closure", false);
+        this->declare_parameter<bool>("publish_tf", true);
+
+        this->declare_parameter<std::string>("imu_topic", "/imu/out");
+        this->declare_parameter<std::string>("odom_topic", "bumperbot_controller/odom");
+        this->declare_parameter<std::string>("scan_topic", "/scan");
+
+        this->declare_parameter<double>("keyframe_min_distance", 0.18);
+        this->declare_parameter<double>("keyframe_min_heading", 0.12);
+
+        this->declare_parameter<double>("lidar_icp_max_correspondence_distance", 0.30);
+        this->declare_parameter<double>("lidar_icp_max_fitness", 0.03);
+        this->declare_parameter<double>("lidar_factor_max_translation", 0.25);
+        this->declare_parameter<double>("lidar_factor_max_yaw", 0.30);
+
+        this->declare_parameter<double>("loop_icp_max_correspondence_distance", 0.25);
+        this->declare_parameter<double>("loop_icp_max_fitness", 0.012);
+        this->declare_parameter<double>("loop_search_radius", 0.8);
+        this->declare_parameter<int>("loop_min_key_gap", 60);
+
+        this->get_parameter("use_lidar_factor", use_lidar_factor_);
+        this->get_parameter("enable_loop_closure", enable_loop_closure_);
+        this->get_parameter("publish_tf", publish_tf_);
+
+        this->get_parameter("imu_topic", imu_topic_);
+        this->get_parameter("odom_topic", odom_topic_);
+        this->get_parameter("scan_topic", scan_topic_);
+
+        this->get_parameter("keyframe_min_distance", keyframe_min_distance_);
+        this->get_parameter("keyframe_min_heading", keyframe_min_heading_);
+
+        this->get_parameter("lidar_icp_max_correspondence_distance", lidar_icp_max_correspondence_distance_);
+        this->get_parameter("lidar_icp_max_fitness", lidar_icp_max_fitness_);
+        this->get_parameter("lidar_factor_max_translation", lidar_factor_max_translation_);
+        this->get_parameter("lidar_factor_max_yaw", lidar_factor_max_yaw_);
+
+        this->get_parameter("loop_icp_max_correspondence_distance", loop_icp_max_correspondence_distance_);
+        this->get_parameter("loop_icp_max_fitness", loop_icp_max_fitness_);
+        this->get_parameter("loop_search_radius", loop_search_radius_);
+        this->get_parameter("loop_min_key_gap", loop_min_key_gap_);
+
+        RCLCPP_INFO(
+            this->get_logger(),
+            "GTSAM role: lidar_factor=%s | loop_closure=%s | publish_tf=%s",
+            use_lidar_factor_ ? "true" : "false",
+            enable_loop_closure_ ? "true" : "false",
+            publish_tf_ ? "true" : "false"
+        );    
+
+
         // =========================================================
         // 1. Cấu hình IMU Params (Đã nới lỏng integrationCovariance)
         // =========================================================
@@ -68,12 +123,23 @@ public:
         tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this); 
 
         // Subscriptions & Publishers
-        imu_sub_  = this->create_subscription<sensor_msgs::msg::Imu>(
-            "/imu/out", 10, std::bind(&GtsamLidarFusionNode::imuCallback, this, std::placeholders::_1));
+        imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
+            imu_topic_, 10,
+            std::bind(&GtsamLidarFusionNode::imuCallback, this, std::placeholders::_1));
+
         odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
-            "bumperbot_controller/odom", 10, std::bind(&GtsamLidarFusionNode::odomCallback, this, std::placeholders::_1));
-        scan_sub_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
-            "/scan", 10, std::bind(&GtsamLidarFusionNode::scanCallback, this, std::placeholders::_1));
+            odom_topic_, 10,
+            std::bind(&GtsamLidarFusionNode::odomCallback, this, std::placeholders::_1));
+
+        if (use_lidar_factor_ || enable_loop_closure_) {
+            scan_sub_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
+                scan_topic_, 10,
+                std::bind(&GtsamLidarFusionNode::scanCallback, this, std::placeholders::_1));
+
+            RCLCPP_INFO(this->get_logger(), "GTSAM scan subscription enabled: %s", scan_topic_.c_str());
+        } else {
+            RCLCPP_WARN(this->get_logger(), "GTSAM scan subscription disabled.");
+        }
 
         odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>("/odometry/filtered", 10);
 
@@ -132,13 +198,19 @@ private:
 
         // BẢO VỆ PCL & ĐỒNG BỘ THỜI GIAN: Kiểm tra cờ cloud_updated_
         // [ĐÃ SỬA] Thêm điều kiện cloud_updated_
-        if (cloud_updated_ && prev_keyframe_cloud_ && latest_cloud_ && !latest_cloud_->empty() && !prev_keyframe_cloud_->empty()) {
-            cloud_updated_ = false; // [ĐÃ SỬA] Tắt cờ sau khi sử dụng để tránh dùng lại ở Keyframe sau
+        if (use_lidar_factor_ &&
+            cloud_updated_ &&
+            prev_keyframe_cloud_ &&
+            latest_cloud_ &&
+            !latest_cloud_->empty() &&
+            !prev_keyframe_cloud_->empty()) {
+
+            cloud_updated_ = false;
 
             pcl::IterativeClosestPoint<pcl::PointXYZ, pcl::PointXYZ> icp;
             icp.setInputSource(latest_cloud_);
             icp.setInputTarget(prev_keyframe_cloud_);
-            icp.setMaxCorrespondenceDistance(0.5);
+            icp.setMaxCorrespondenceDistance(lidar_icp_max_correspondence_distance_);
 
             Eigen::Matrix4f guess = Eigen::Matrix4f::Identity();
             guess.block<3,3>(0,0) = odom_delta.rotation().matrix().cast<float>();
@@ -147,28 +219,83 @@ private:
             pcl::PointCloud<pcl::PointXYZ> final_cloud;
             icp.align(final_cloud, guess);
 
-            if (icp.hasConverged() && icp.getFitnessScore() < 0.1) {
-                Eigen::Matrix4f T = icp.getFinalTransformation();
-                
-                // [ĐÃ SỬA] Ràng buộc không gian 2D: Ép Z, Roll, Pitch về 0
-                double yaw = atan2(T(1,0), T(0,0));
-                Rot3 R = Rot3::Yaw(yaw);
-                Point3 t(T(0,3), T(1,3), 0.0);
+            const double fitness = icp.getFitnessScore();
 
-                new_factors_.add(BetweenFactor<Pose3>(X(key_-1), X(key_), Pose3(R,t), lidar_noise_));
+            if (icp.hasConverged() && fitness < lidar_icp_max_fitness_) {
+                // ICP result maps current cloud -> previous cloud
+                Eigen::Matrix4f T_curr_to_prev = icp.getFinalTransformation();
+
+                // BetweenFactor X(k-1) -> X(k) needs previous -> current
+                Eigen::Matrix4f T_prev_to_curr = T_curr_to_prev.inverse();
+
+                double yaw = std::atan2(T_prev_to_curr(1, 0), T_prev_to_curr(0, 0));
+                Point3 t(
+                    T_prev_to_curr(0, 3),
+                    T_prev_to_curr(1, 3),
+                    0.0
+                );
+
+                const double trans_norm = std::sqrt(t.x() * t.x() + t.y() * t.y());
+                const double abs_yaw = std::abs(yaw);
+
+                if (trans_norm < lidar_factor_max_translation_ &&
+                    abs_yaw < lidar_factor_max_yaw_) {
+
+                    Rot3 R = Rot3::Yaw(yaw);
+                    new_factors_.add(
+                        BetweenFactor<Pose3>(
+                            X(key_ - 1),
+                            X(key_),
+                            Pose3(R, t),
+                            lidar_noise_
+                        )
+                    );
+
+                    RCLCPP_DEBUG(
+                        this->get_logger(),
+                        "LiDAR factor accepted: fitness=%.5f dx=%.3f dy=%.3f yaw=%.3f",
+                        fitness,
+                        t.x(),
+                        t.y(),
+                        yaw
+                    );
+                } else {
+                    RCLCPP_WARN(
+                        this->get_logger(),
+                        "LiDAR factor rejected by motion gate: fitness=%.5f trans=%.3f yaw=%.3f",
+                        fitness,
+                        trans_norm,
+                        yaw
+                    );
+                }
+            } else {
+                RCLCPP_WARN(
+                    this->get_logger(),
+                    "LiDAR ICP rejected: converged=%d fitness=%.5f",
+                    icp.hasConverged(),
+                    fitness
+                );
             }
         }
+
         
-        // Sao chép an toàn dữ liệu đám mây điểm
-        if (latest_cloud_ && !latest_cloud_->empty()) {
-            prev_keyframe_cloud_ = pcl::PointCloud<pcl::PointXYZ>::Ptr(new pcl::PointCloud<pcl::PointXYZ>(*latest_cloud_));
+        if (use_lidar_factor_ || enable_loop_closure_) {
+            if (latest_cloud_ && !latest_cloud_->empty()) {
+                prev_keyframe_cloud_ =
+                    pcl::PointCloud<pcl::PointXYZ>::Ptr(
+                        new pcl::PointCloud<pcl::PointXYZ>(*latest_cloud_));
+            }
+
+            history_clouds_.push_back(prev_keyframe_cloud_);
         }
-        history_clouds_.push_back(prev_keyframe_cloud_);
 
         new_factors_.add(boost::make_shared<ImuFactor>(X(key_-1), V(key_-1), X(key_), V(key_), B(key_-1), *imu_preintegrator_));
         new_factors_.add(BetweenFactor<imuBias::ConstantBias>(B(key_-1), B(key_), imuBias::ConstantBias(), bias_noise_));
 
         // detectAndAddLoops(current_odom_pose);
+        if (enable_loop_closure_) {
+            detectAndAddLoops(current_odom_pose);
+        }       
 
         Values initial_values;
         NavState predicted = imu_preintegrator_->predict(NavState(prev_state_, prev_vel_), prev_bias_);
@@ -199,9 +326,9 @@ private:
         if (!prev_keyframe_cloud_ || prev_keyframe_cloud_->empty()) return; 
         
         for (int i = (int)history_poses_.size() - 1; i >= 0; --i) {
-            if (key_ - history_keys_[i] < 50) continue;
+            if (key_ - history_keys_[i] < loop_min_key_gap_) continue;
             
-            if (current_pose.range(history_poses_[i]) > 1.0) continue;
+            if (current_pose.range(history_poses_[i]) > loop_search_radius_) continue;
 
             // BẢO VỆ PCL: Đảm bảo đám mây trong lịch sử hợp lệ
             if (!history_clouds_[i] || history_clouds_[i]->empty()) continue; 
@@ -209,7 +336,7 @@ private:
             pcl::IterativeClosestPoint<pcl::PointXYZ, pcl::PointXYZ> icp;
             icp.setInputSource(prev_keyframe_cloud_);
             icp.setInputTarget(history_clouds_[i]);
-            icp.setMaxCorrespondenceDistance(0.3);
+            icp.setMaxCorrespondenceDistance(loop_icp_max_correspondence_distance_);
 
             Pose3 guess_delta = history_poses_[i].between(current_pose);
             Eigen::Matrix4f init_guess = Eigen::Matrix4f::Identity();
@@ -219,13 +346,16 @@ private:
             pcl::PointCloud<pcl::PointXYZ> aligned;
             icp.align(aligned, init_guess);
 
-            if (icp.hasConverged() && icp.getFitnessScore() < 0.015) {
-                Eigen::Matrix4f T = icp.getFinalTransformation();
+            const double fitness = icp.getFitnessScore();
+
+            if (icp.hasConverged() && fitness < loop_icp_max_fitness_) {
+                Eigen::Matrix4f T_curr_to_hist = icp.getFinalTransformation();
+                Eigen::Matrix4f T_hist_to_curr = T_curr_to_hist.inverse();
                 
                 // [ĐÃ SỬA] Ràng buộc không gian 2D cho Loop Closure
-                double yaw = atan2(T(1,0), T(0,0));
+                double yaw = std::atan2(T_hist_to_curr(1, 0), T_hist_to_curr(0, 0));
                 Rot3 R = Rot3::Yaw(yaw);
-                Point3 t(T(0,3), T(1,3), 0.0);
+                Point3 t(T_hist_to_curr(0, 3), T_hist_to_curr(1, 3), 0.0);
 
                 new_factors_.add(BetweenFactor<Pose3>(X(history_keys_[i]), X(key_), Pose3(R,t), loop_noise_));
                 RCLCPP_INFO(this->get_logger(), "LOOP DETECTED! Key %d <-> %d", history_keys_[i], key_);
@@ -258,8 +388,10 @@ private:
 
     bool isKeyframe(const Pose3& current_pose) {
         Pose3 delta = last_keyframe_pose_.between(current_pose);
-        if (delta.translation().norm() > 0.15 || std::abs(delta.rotation().yaw()) > 0.1) {
-            last_keyframe_pose_ = current_pose; return true;
+        if (delta.translation().norm() > keyframe_min_distance_ ||
+            std::abs(delta.rotation().yaw()) > keyframe_min_heading_) {
+            last_keyframe_pose_ = current_pose;
+            return true;
         }
         return false;
     }
@@ -312,7 +444,9 @@ private:
         t.transform.rotation.z = q.z();
         t.transform.rotation.w = q.w();
         
-        tf_broadcaster_->sendTransform(t);
+        if (publish_tf_) {
+            tf_broadcaster_->sendTransform(t);
+        }   
     }
 
     std::unique_ptr<PreintegratedImuMeasurements> imu_preintegrator_;
@@ -327,6 +461,36 @@ private:
     double last_imu_time_ = -1.0; int key_ = 0; bool system_initialized_ = false;
     
     bool cloud_updated_ = false; // [ĐÃ SỬA] Khai báo cờ
+
+    // THÊM MỚI
+    // Runtime role control
+    bool use_lidar_factor_ = true;
+    bool enable_loop_closure_ = false;
+    bool publish_tf_ = true;
+
+    // Topic names
+    std::string imu_topic_ = "/imu/out";
+    std::string odom_topic_ = "bumperbot_controller/odom";
+    std::string scan_topic_ = "/scan";
+
+    // Keyframe thresholds
+    double keyframe_min_distance_ = 0.18;
+    double keyframe_min_heading_ = 0.12;
+
+    // LiDAR ICP gating
+    double lidar_icp_max_correspondence_distance_ = 0.30;
+    double lidar_icp_max_fitness_ = 0.03;
+    double lidar_factor_max_translation_ = 0.25;
+    double lidar_factor_max_yaw_ = 0.30;
+
+    // Loop closure gating
+    double loop_icp_max_correspondence_distance_ = 0.25;
+    double loop_icp_max_fitness_ = 0.012;
+    double loop_search_radius_ = 0.8;
+    int loop_min_key_gap_ = 60;
+
+    //////////////////////////////////////////////
+
 
     laser_geometry::LaserProjection projector_;
     pcl::PointCloud<pcl::PointXYZ>::Ptr latest_cloud_, prev_keyframe_cloud_;
