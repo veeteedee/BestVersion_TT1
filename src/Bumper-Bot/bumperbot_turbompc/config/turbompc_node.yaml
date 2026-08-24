@@ -1,0 +1,26 @@
+turbompc_node:
+  ros__parameters:
+    use_sim_time: true
+
+    odom_topic: "/odometry/filtered"
+    path_topic: "/plan"
+    cmd_topic: "/cmd_vel_turbompc"
+
+    controller_frequency: 5.0
+
+    horizon: 5
+    dt: 0.12
+
+    vx_min: 0.0
+    vx_max: 0.05
+
+    wz_min: -0.10
+    wz_max: 0.10
+
+    weight_x: 8.0
+    weight_y: 8.0
+    weight_theta: 1.5
+    weight_v: 0.05
+    weight_w: 0.05
+    weight_control_rate_v: 0.3
+    weight_control_rate_w: 0.3

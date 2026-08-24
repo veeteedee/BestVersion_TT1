@@ -22,6 +22,7 @@
 #include <gtsam/slam/BetweenFactor.h>
 #include <gtsam/slam/PriorFactor.h>
 #include <gtsam/inference/Symbol.h>
+#include <gtsam/linear/NoiseModel.h>
 
 // PCL & Laser
 #include <pcl/point_cloud.h>
@@ -38,7 +39,7 @@ using symbol_shorthand::B;
 
 class GtsamLidarFusionNode : public rclcpp::Node {
 public:
-    GtsamLidarFusionNode() : Node("gtsam_lidar_fusion_node") {
+    GtsamLidarFusionNode() : Node("gtsam_fusion_node") {
 
         // =========================================================
         // 0. Runtime parameters: control GTSAM role
@@ -58,6 +59,12 @@ public:
         this->declare_parameter<double>("lidar_icp_max_fitness", 0.03);
         this->declare_parameter<double>("lidar_factor_max_translation", 0.25);
         this->declare_parameter<double>("lidar_factor_max_yaw", 0.30);
+        this->declare_parameter("lidar_factor_stride", 4);
+        this->declare_parameter("lidar_warmup_keyframes", 10);
+        this->declare_parameter("lidar_min_points", 80);
+
+        this->declare_parameter("lidar_odom_consistency_translation", 0.07);
+        this->declare_parameter("lidar_odom_consistency_yaw", 0.07);
 
         this->declare_parameter<double>("loop_icp_max_correspondence_distance", 0.25);
         this->declare_parameter<double>("loop_icp_max_fitness", 0.012);
@@ -79,6 +86,13 @@ public:
         this->get_parameter("lidar_icp_max_fitness", lidar_icp_max_fitness_);
         this->get_parameter("lidar_factor_max_translation", lidar_factor_max_translation_);
         this->get_parameter("lidar_factor_max_yaw", lidar_factor_max_yaw_);
+        this->get_parameter("lidar_factor_stride", lidar_factor_stride_);
+        this->get_parameter("lidar_warmup_keyframes", lidar_warmup_keyframes_);
+        this->get_parameter("lidar_min_points", lidar_min_points_);
+
+        this->get_parameter("lidar_odom_consistency_translation",lidar_odom_consistency_translation_);
+
+        this->get_parameter("lidar_odom_consistency_yaw",lidar_odom_consistency_yaw_);
 
         this->get_parameter("loop_icp_max_correspondence_distance", loop_icp_max_correspondence_distance_);
         this->get_parameter("loop_icp_max_fitness", loop_icp_max_fitness_);
@@ -108,7 +122,21 @@ public:
         // 2. Cấu hình Noise Models (Chuẩn bảo toàn Hình dáng)
         // =========================================================
         odom_noise_  = noiseModel::Diagonal::Sigmas((Vector(6) << 1e-5, 1e-5, 0.05, 0.05, 0.05, 1e-5).finished());
-        lidar_noise_ = noiseModel::Diagonal::Sigmas((Vector(6) << 0.1, 0.1, 0.1, 0.05, 0.05, 0.05).finished());
+
+        auto lidar_base_noise = noiseModel::Diagonal::Sigmas(
+            (Vector(6) << 
+                1.0,   // roll: loose
+                1.0,   // pitch: loose
+                0.35,  // yaw: moderate, not too strong
+                0.50,  // x: weak LiDAR correction
+                0.50,  // y: weak LiDAR correction
+                1.0    // z: loose
+            ).finished());
+
+        lidar_noise_ = noiseModel::Robust::Create(
+            noiseModel::mEstimator::Huber::Create(1.345),
+            lidar_base_noise);
+        
         bias_noise_  = noiseModel::Isotropic::Sigma(6, 1e-2);
         loop_noise_  = noiseModel::Diagonal::Sigmas((Vector(6) << 0.01, 0.01, 0.01, 0.005, 0.005, 0.005).finished());
 
@@ -198,87 +226,132 @@ private:
 
         // BẢO VỆ PCL & ĐỒNG BỘ THỜI GIAN: Kiểm tra cờ cloud_updated_
         // [ĐÃ SỬA] Thêm điều kiện cloud_updated_
+        const bool lidar_stride_ok =
+            key_ >= lidar_warmup_keyframes_ &&
+            lidar_factor_stride_ > 0 &&
+            (key_ % lidar_factor_stride_ == 0);
+
         if (use_lidar_factor_ &&
+            lidar_stride_ok &&
             cloud_updated_ &&
             prev_keyframe_cloud_ &&
             latest_cloud_ &&
             !latest_cloud_->empty() &&
-            !prev_keyframe_cloud_->empty()) {
-
+            !prev_keyframe_cloud_->empty() &&
+            latest_cloud_->size() >= static_cast<size_t>(lidar_min_points_) &&
+            prev_keyframe_cloud_->size() >= static_cast<size_t>(lidar_min_points_))
+        {
             cloud_updated_ = false;
 
             pcl::IterativeClosestPoint<pcl::PointXYZ, pcl::PointXYZ> icp;
             icp.setInputSource(latest_cloud_);
             icp.setInputTarget(prev_keyframe_cloud_);
             icp.setMaxCorrespondenceDistance(lidar_icp_max_correspondence_distance_);
+            icp.setMaximumIterations(30);
+            icp.setTransformationEpsilon(1e-6);
+            icp.setEuclideanFitnessEpsilon(1e-6);
+
+            // IMPORTANT:
+            // ICP source = current cloud, target = previous cloud.
+            // PCL returns a transform that maps source -> target.
+            // Therefore the correct initial guess is prev_T_curr, i.e. odom_delta.
+            Pose3 guess_curr_to_prev_pose = odom_delta;
 
             Eigen::Matrix4f guess = Eigen::Matrix4f::Identity();
-            guess.block<3,3>(0,0) = odom_delta.rotation().matrix().cast<float>();
-            guess.block<3,1>(0,3) = odom_delta.translation().cast<float>();
+            guess.block<3, 3>(0, 0) =
+                guess_curr_to_prev_pose.rotation().matrix().cast<float>();
+            guess.block<3, 1>(0, 3) =
+                guess_curr_to_prev_pose.translation().cast<float>();
 
             pcl::PointCloud<pcl::PointXYZ> final_cloud;
             icp.align(final_cloud, guess);
 
             const double fitness = icp.getFitnessScore();
 
-            if (icp.hasConverged() && fitness < lidar_icp_max_fitness_) {
-                // ICP result maps current cloud -> previous cloud
-                Eigen::Matrix4f T_curr_to_prev = icp.getFinalTransformation();
-
-                // BetweenFactor X(k-1) -> X(k) needs previous -> current
-                Eigen::Matrix4f T_prev_to_curr = T_curr_to_prev.inverse();
+            if (icp.hasConverged() && fitness < lidar_icp_max_fitness_)
+            {
+                // ICP returns source -> target.
+                // source = current cloud, target = previous cloud.
+                // This is prev_T_curr, exactly the convention needed by
+                // BetweenFactor(X(key_-1), X(key_)).
+                Eigen::Matrix4f T_prev_to_curr = icp.getFinalTransformation();
 
                 double yaw = std::atan2(T_prev_to_curr(1, 0), T_prev_to_curr(0, 0));
+
                 Point3 t(
                     T_prev_to_curr(0, 3),
                     T_prev_to_curr(1, 3),
-                    0.0
-                );
+                    0.0);
 
-                const double trans_norm = std::sqrt(t.x() * t.x() + t.y() * t.y());
-                const double abs_yaw = std::abs(yaw);
+                const double trans_norm =
+                    std::sqrt(t.x() * t.x() + t.y() * t.y());
 
-                if (trans_norm < lidar_factor_max_translation_ &&
-                    abs_yaw < lidar_factor_max_yaw_) {
+                const double abs_yaw = std::abs(normalizeAngle(yaw));
 
-                    Rot3 R = Rot3::Yaw(yaw);
+                Pose3 lidar_delta(Rot3::Yaw(yaw), t);
+
+                // Consistency gate: LiDAR delta must agree with wheel odom delta.
+                Pose3 disagreement = odom_delta.between(lidar_delta);
+
+                const double trans_error =
+                    std::sqrt(
+                        disagreement.x() * disagreement.x() +
+                        disagreement.y() * disagreement.y());
+
+                const double yaw_error =
+                    std::abs(normalizeAngle(disagreement.rotation().yaw()));
+
+                const bool motion_gate_ok =
+                    trans_norm < lidar_factor_max_translation_ &&
+                    abs_yaw < lidar_factor_max_yaw_;
+
+                const bool odom_consistency_ok =
+                    trans_error < lidar_odom_consistency_translation_ &&
+                    yaw_error < lidar_odom_consistency_yaw_;
+
+                if (motion_gate_ok && odom_consistency_ok)
+                {
                     new_factors_.add(
                         BetweenFactor<Pose3>(
                             X(key_ - 1),
                             X(key_),
-                            Pose3(R, t),
-                            lidar_noise_
-                        )
-                    );
+                            lidar_delta,
+                            lidar_noise_));
 
-                    RCLCPP_DEBUG(
+                    RCLCPP_INFO(
                         this->get_logger(),
-                        "LiDAR factor accepted: fitness=%.5f dx=%.3f dy=%.3f yaw=%.3f",
-                        fitness,
-                        t.x(),
-                        t.y(),
-                        yaw
-                    );
-                } else {
-                    RCLCPP_WARN(
-                        this->get_logger(),
-                        "LiDAR factor rejected by motion gate: fitness=%.5f trans=%.3f yaw=%.3f",
+                        "LiDAR factor ACCEPTED | key=%d fitness=%.5f trans=%.3f yaw=%.3f odom_err=%.3f yaw_err=%.3f",
+                        key_,
                         fitness,
                         trans_norm,
-                        yaw
-                    );
+                        yaw,
+                        trans_error,
+                        yaw_error);
                 }
-            } else {
+                else
+                {
+                    RCLCPP_WARN(
+                        this->get_logger(),
+                        "LiDAR factor REJECTED | key=%d fitness=%.5f trans=%.3f yaw=%.3f odom_err=%.3f yaw_err=%.3f",
+                        key_,
+                        fitness,
+                        trans_norm,
+                        yaw,
+                        trans_error,
+                        yaw_error);
+                }
+            }
+            else
+            {
                 RCLCPP_WARN(
                     this->get_logger(),
-                    "LiDAR ICP rejected: converged=%d fitness=%.5f",
+                    "LiDAR ICP rejected | key=%d converged=%d fitness=%.5f",
+                    key_,
                     icp.hasConverged(),
-                    fitness
-                );
+                    fitness);
             }
         }
 
-        
         if (use_lidar_factor_ || enable_loop_closure_) {
             if (latest_cloud_ && !latest_cloud_->empty()) {
                 prev_keyframe_cloud_ =
@@ -349,10 +422,13 @@ private:
             const double fitness = icp.getFitnessScore();
 
             if (icp.hasConverged() && fitness < loop_icp_max_fitness_) {
-                Eigen::Matrix4f T_curr_to_hist = icp.getFinalTransformation();
-                Eigen::Matrix4f T_hist_to_curr = T_curr_to_hist.inverse();
+                // ICP returns source -> target.
+                // source = current keyframe cloud, target = historical cloud.
+                // This is hist_T_curr, exactly the convention needed by
+                // BetweenFactor(X(history_key), X(current_key)).
+                Eigen::Matrix4f T_hist_to_curr = icp.getFinalTransformation();
                 
-                // [ĐÃ SỬA] Ràng buộc không gian 2D cho Loop Closure
+                // Ràng buộc không gian 2D cho Loop Closure
                 double yaw = std::atan2(T_hist_to_curr(1, 0), T_hist_to_curr(0, 0));
                 Rot3 R = Rot3::Yaw(yaw);
                 Point3 t(T_hist_to_curr(0, 3), T_hist_to_curr(1, 3), 0.0);
@@ -394,6 +470,11 @@ private:
             return true;
         }
         return false;
+    }
+
+    double normalizeAngle(double angle) const
+    {
+        return std::atan2(std::sin(angle), std::cos(angle));
     }
 
     void publishOptimizedOdom(
@@ -482,6 +563,13 @@ private:
     double lidar_icp_max_fitness_ = 0.03;
     double lidar_factor_max_translation_ = 0.25;
     double lidar_factor_max_yaw_ = 0.30;
+
+    int lidar_factor_stride_ = 4;
+    int lidar_warmup_keyframes_ = 10;
+    int lidar_min_points_ = 80;
+
+    double lidar_odom_consistency_translation_ = 0.07;
+    double lidar_odom_consistency_yaw_ = 0.07;
 
     // Loop closure gating
     double loop_icp_max_correspondence_distance_ = 0.25;

@@ -2,12 +2,9 @@ gtsam_fusion_node:
   ros__parameters:
     use_sim_time: true
 
-    # GTSAM online role
-    # true: vẫn dùng LiDAR factor, nhưng có gating chặt
-    # false: chỉ wheel odom + IMU, ổn định hơn cho debug
-    use_lidar_factor: false
-    enable_loop_closure: false
     publish_tf: true
+    use_lidar_factor: true
+    enable_loop_closure: false
 
     imu_topic: /imu/out
     odom_topic: bumperbot_controller/odom
@@ -16,13 +13,21 @@ gtsam_fusion_node:
     keyframe_min_distance: 0.18
     keyframe_min_heading: 0.12
 
-    # Conservative LiDAR ICP gate for bookstore-like repeated geometry
-    lidar_icp_max_correspondence_distance: 0.30
-    lidar_icp_max_fitness: 0.03
-    lidar_factor_max_translation: 0.25
-    lidar_factor_max_yaw: 0.30
+    # Conservative LiDAR factor for online exploration
+    lidar_factor_stride: 8
+    lidar_warmup_keyframes: 20
+    lidar_min_points: 100
 
-    # Keep loop closure off during online mapping first
+    lidar_icp_max_correspondence_distance: 0.18
+    lidar_icp_max_fitness: 0.012
+
+    lidar_factor_max_translation: 0.15
+    lidar_factor_max_yaw: 0.15
+
+    lidar_odom_consistency_translation: 0.04
+    lidar_odom_consistency_yaw: 0.04
+
+    # Keep loop closure disabled in online exploration
     loop_icp_max_correspondence_distance: 0.25
     loop_icp_max_fitness: 0.012
     loop_search_radius: 0.8
